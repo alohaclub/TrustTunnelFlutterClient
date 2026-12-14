@@ -64,22 +64,63 @@ android {
         versionName = flutterVersionName
     }
 
+    // Release APKs may be built without a keystore and signed locally later.
+    def releaseKeyPath = getSigningProp("signingConfigKeyStorePath")
     signingConfigs {
-        release {
-            keyAlias = getSigningProp("signingConfigKeyAlias")
-            keyPassword = getSigningProp("signingConfigKeyPassword")
-            storeFile = rootProject.file(getSigningProp("signingConfigKeyStorePath"))
-            storePassword = getSigningProp("signingConfigKeyStorePassword")
+        if (releaseKeyPath) {
+            release {
+                keyAlias = getSigningProp("signingConfigKeyAlias")
+                keyPassword = getSigningProp("signingConfigKeyPassword")
+                storeFile = rootProject.file(releaseKeyPath)
+                storePassword = getSigningProp("signingConfigKeyStorePassword")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.release
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 }
 
 flutter {
     source = "../.."
+}
+
+def releaseRuntime = configurations.named("releaseRuntimeClasspath")
+def verifyNoGooglePlay = tasks.register("verifyNoGooglePlay") {
+    group = "verification"
+    description = "Rejects Google Play Services, Google Play libraries, and Firebase in Android release dependencies."
+
+    doLast {
+        def playGroups = ["com.google.android.gms", "com.google.android.play",
+                          "com.android.billingclient", "com.google.firebase"] as Set
+        def graph = releaseRuntime.get().incoming.resolutionResult
+        def unresolved = graph.allDependencies.findAll {
+            it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
+        }.collect { "${it.from.id.displayName} -> ${it.requested.displayName}" }.unique().sort()
+        if (!unresolved.empty) {
+            throw new GradleException("Cannot verify Android dependencies; unresolved modules:\n" +
+                    unresolved.join("\n"))
+        }
+
+        def forbidden = graph.allDependencies.findAll {
+            if (!(it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult)) {
+                return false
+            }
+            def id = it.selected.id
+            return id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier &&
+                    playGroups.contains(id.group)
+        }.collect { "${it.from.id.displayName} -> ${it.selected.id.displayName}" }.unique().sort()
+        if (!forbidden.empty) {
+            throw new GradleException("Android release contains a Google Play or Firebase dependency:\n" +
+                    forbidden.join("\n"))
+        }
+        logger.lifecycle("Android release dependency graph: no Google Play or Firebase modules found.")
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyNoGooglePlay)
 }
