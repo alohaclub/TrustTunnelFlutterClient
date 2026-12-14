@@ -88,7 +88,6 @@ flutter {
     source = "../.."
 }
 
-def releaseRuntime = configurations.named("releaseRuntimeClasspath")
 def verifyNoGooglePlay = tasks.register("verifyNoGooglePlay") {
     group = "verification"
     description = "Rejects Google Play Services, Google Play libraries, and Firebase in Android release dependencies."
@@ -96,7 +95,7 @@ def verifyNoGooglePlay = tasks.register("verifyNoGooglePlay") {
     doLast {
         def playGroups = ["com.google.android.gms", "com.google.android.play",
                           "com.android.billingclient", "com.google.firebase"] as Set
-        def graph = releaseRuntime.get().incoming.resolutionResult
+        def graph = configurations.getByName("releaseRuntimeClasspath").incoming.resolutionResult
         def unresolved = graph.allDependencies.findAll {
             it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
         }.collect { "${it.from.id.displayName} -> ${it.requested.displayName}" }.unique().sort()
