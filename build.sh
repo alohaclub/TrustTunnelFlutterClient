@@ -23,9 +23,58 @@ if [[ -z "$sdk" ]]; then
 fi
 [[ -d "$sdk/platforms" ]] || die 'Set ANDROID_HOME to the existing Linux Android SDK in WSL.'
 sdk="$(cd -- "$sdk" && pwd -P)"
-for path in platforms/android-34/android.jar platforms/android-36/android.jar ndk/29.0.14206865/source.properties; do
-    [[ -f "$sdk/$path" ]] || die "Existing Android SDK is missing $path ($sdk). Nothing was installed globally."
+# Download missing packages under the checkout; never run sdkmanager on the
+# user's SDK. The build SDK view reuses packages that are already installed.
+state="$root/.build/trusttunnel-android"
+export ANDROID_USER_HOME="$state/android-user"
+packages=(platforms/android-34 platforms/android-36 ndk/29.0.14206865 build-tools/35.0.0 platform-tools)
+markers=(android.jar android.jar source.properties aapt2 adb)
+missing=()
+for i in "${!packages[@]}"; do
+    [[ -f "$sdk/${packages[i]}/${markers[i]}" ]] || missing+=("$i")
 done
+if (( ${#missing[@]} )); then
+    original_sdk="$sdk"
+    downloads="$state/sdk-downloads"
+    view="$state/android-sdk"
+    mkdir -p -- "$downloads/licenses" "$view" "$ANDROID_USER_HOME"
+    if [[ -d "$original_sdk/licenses" ]]; then
+        cp -n -- "$original_sdk"/licenses/* "$downloads/licenses/" 2>/dev/null || true
+    fi
+    install=()
+    for i in "${missing[@]}"; do
+        if [[ ! -f "$downloads/${packages[i]}/${markers[i]}" ]]; then
+            install+=("${packages[i]//\//;}")
+        fi
+    done
+    if (( ${#install[@]} )); then
+        manager=''
+        for candidate in "$original_sdk"/cmdline-tools/latest/bin/sdkmanager \
+                         "$original_sdk"/cmdline-tools/*/bin/sdkmanager \
+                         "$original_sdk"/tools/bin/sdkmanager; do
+            if [[ -x "$candidate" ]]; then manager="$candidate"; break; fi
+        done
+        [[ -n "$manager" ]] || manager="$(command -v sdkmanager || true)"
+        [[ -n "$manager" ]] || die 'The existing Android environment needs the command-line tool sdkmanager to download missing SDK packages.'
+        printf 'Downloading to the project SDK only: %s\n' "${install[*]}"
+        # Preserve interactive license prompts; do not accept licenses automatically.
+        ANDROID_HOME="$downloads" ANDROID_SDK_ROOT="$downloads" \
+            "$manager" --sdk_root="$downloads" --install "${install[@]}"
+    fi
+    for i in "${!packages[@]}"; do
+        package="${packages[i]}"
+        from="$original_sdk/$package"
+        [[ -f "$from/${markers[i]}" ]] || from="$downloads/$package"
+        [[ -f "$from/${markers[i]}" ]] || die "Local SDK installation did not provide $package."
+        mkdir -p -- "$(dirname -- "$view/$package")"
+        ln -sfnT -- "$from" "$view/$package"
+    done
+    if [[ -d "$original_sdk/cmdline-tools" ]]; then
+        ln -sfnT -- "$original_sdk/cmdline-tools" "$view/cmdline-tools"
+    fi
+    ln -sfnT -- "$downloads/licenses" "$view/licenses"
+    sdk="$view"
+fi
 if [[ "$mode" != --unsigned-only ]]; then
     command -v keytool >/dev/null || die 'keytool from the JDK is required to sign the APK.'
     tools_dir=''
@@ -35,7 +84,6 @@ if [[ "$mode" != --unsigned-only ]]; then
     [[ -n "$tools_dir" ]] || die 'The existing Android SDK needs Linux Build-Tools with apksigner and zipalign.'
 fi
 
-state="$root/.build/trusttunnel-android"
 export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" CI=true
 export GRADLE_USER_HOME="$state/gradle" PUB_CACHE="$state/pub"
 export TRUSTTUNNEL_ANDROID_MAVEN="$state/maven"
